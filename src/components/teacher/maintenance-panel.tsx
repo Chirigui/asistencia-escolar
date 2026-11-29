@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export default function MaintenancePanel({ onCleared }: { onCleared: () => void }) {
   const [enabled, setEnabled] = useState(false),
@@ -8,27 +8,45 @@ export default function MaintenancePanel({ onCleared }: { onCleared: () => void 
     [confirmation, setConfirmation] = useState("");
   const [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let active = true;
-    fetch("/api/maintenance", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((data) => {
-        if (!active) return;
-        if (!data.success) throw new Error(data.message);
-        setEnabled(data.enabled);
-        setCounts(data.counts);
-        setReady(true);
-      })
-      .catch(() => {
-        if (active)
-          setMessage(
-            "No se pudo consultar el estado de mantenimiento. Recarga para intentarlo de nuevo.",
-          );
+  const pending = useRef<AbortController | null>(null);
+  const [countError, setCountError] = useState("");
+  const refresh = useCallback(async () => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    try {
+      const response = await fetch("/api/maintenance", {
+        cache: "no-store",
+        signal: controller.signal,
       });
-    return () => {
-      active = false;
-    };
+      const data = await response.json();
+      if (!response.ok || !data.success || !Number.isInteger(data.counts?.sessions))
+        throw new Error();
+      if (controller.signal.aborted) return;
+      setEnabled(data.enabled);
+      setCounts(data.counts);
+      setReady(true);
+      setCountError("");
+      if (!data.counts.sessions) setConfirmation("");
+    } catch {
+      if (controller.signal.aborted) return;
+      setReady(false);
+      setConfirmation("");
+      setCountError("No se pudo consultar el recuento. Pulsa Actualizar recuento para reintentar.");
+    }
   }, []);
+  useEffect(() => {
+    const visible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    void refresh();
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      pending.current?.abort();
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [refresh]);
+  const phrase = confirmation.trim().replace(/\s+/g, " ").toUpperCase();
   const run = async (action: "cache" | "clear") => {
     if (busy) return;
     setBusy(true);
@@ -37,7 +55,7 @@ export default function MaintenancePanel({ onCleared }: { onCleared: () => void 
       const response = await fetch("/api/maintenance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, confirmation }),
+        body: JSON.stringify({ action, confirmation: phrase }),
       });
       const data = await response.json();
       if (!response.ok || !data.success)
@@ -52,7 +70,7 @@ export default function MaintenancePanel({ onCleared }: { onCleared: () => void 
       setConfirmation("");
       setMessage(data.message);
       if (action === "clear") {
-        setCounts({ sessions: 0, attendances: 0, incidents: 0 });
+        await refresh();
         onCleared();
       }
     } catch (error) {
@@ -82,7 +100,7 @@ export default function MaintenancePanel({ onCleared }: { onCleared: () => void 
         Limpiar caché de este navegador
       </button>
       <p className="text-sm text-slate-700">
-        Sesiones marcadas para borrar: {counts.sessions ?? "…"}.
+        Sesiones marcadas para borrar: {ready ? counts.sessions : "…"}.
       </p>
       <p className="text-sm text-slate-600">
         Al confirmar se eliminan las sesiones marcadas como prueba y sus registros asociados. Esta
@@ -93,30 +111,49 @@ export default function MaintenancePanel({ onCleared }: { onCleared: () => void 
           El borrado está desactivado en el servidor. Sólo se habilita durante las pruebas.
         </p>
       )}
-      <label className="block text-sm">
-        Para borrar, escribe <strong>BORRAR SESIONES DE PRUEBA</strong>
-        <input
-          value={confirmation}
-          onChange={(e) => setConfirmation(e.target.value)}
-          disabled={!ready || !enabled || busy}
-          autoComplete="off"
-          className="block w-full border rounded-xl p-3 mt-2"
-        />
-      </label>
       <button
         type="button"
-        disabled={
-          busy ||
-          !ready ||
-          !enabled ||
-          !counts.sessions ||
-          confirmation !== "BORRAR SESIONES DE PRUEBA"
-        }
-        onClick={() => void run("clear")}
-        className="px-4 py-3 bg-rose-700 text-white rounded-xl disabled:opacity-50"
+        onClick={() => void refresh()}
+        disabled={busy}
+        className="px-3 py-2 border rounded-xl"
       >
-        {busy ? "Procesando…" : "Borrar sesiones de prueba"}
+        Actualizar recuento
       </button>
+      {countError && <p role="alert">{countError}</p>}
+      {ready && counts.sessions === 0 && (
+        <p role="status">
+          No hay sesiones marcadas como prueba. Para crear una, abre Nueva clase y selecciona
+          «Sesión de prueba» antes de guardarla.
+        </p>
+      )}
+      {ready && enabled && counts.sessions > 0 && (
+        <>
+          <label className="block text-sm">
+            Para borrar, escribe <strong>BORRAR SESIONES DE PRUEBA</strong>
+            <input
+              value={confirmation}
+              onChange={(e) => setConfirmation(e.target.value)}
+              disabled={!ready || !enabled || busy}
+              autoComplete="off"
+              className="block w-full border rounded-xl p-3 mt-2"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={
+              busy ||
+              !ready ||
+              !enabled ||
+              !counts.sessions ||
+              phrase !== "BORRAR SESIONES DE PRUEBA"
+            }
+            onClick={() => void run("clear")}
+            className="px-4 py-3 bg-rose-700 text-white rounded-xl disabled:opacity-50"
+          >
+            {busy ? "Procesando…" : "Borrar sesiones de prueba"}
+          </button>
+        </>
+      )}
       {message && (
         <p role="status" className="text-sm p-3 bg-slate-100 rounded-xl">
           {message}
