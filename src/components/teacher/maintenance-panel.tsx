@@ -14,26 +14,26 @@ export default function MaintenancePanel({ onCleared }: { onCleared: () => void 
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
-    try {
-      const response = await fetch("/api/maintenance", {
-        cache: "no-store",
-        signal: controller.signal,
+    return fetch("/api/maintenance", { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || !data.success || !Number.isInteger(data.counts?.sessions))
+          throw new Error();
+        if (controller.signal.aborted) return;
+        setEnabled(data.enabled);
+        setCounts(data.counts);
+        setReady(true);
+        setCountError("");
+        if (!data.counts.sessions) setConfirmation("");
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setReady(false);
+        setConfirmation("");
+        setCountError(
+          "No se pudo consultar el recuento. Pulsa Actualizar recuento para reintentar.",
+        );
       });
-      const data = await response.json();
-      if (!response.ok || !data.success || !Number.isInteger(data.counts?.sessions))
-        throw new Error();
-      if (controller.signal.aborted) return;
-      setEnabled(data.enabled);
-      setCounts(data.counts);
-      setReady(true);
-      setCountError("");
-      if (!data.counts.sessions) setConfirmation("");
-    } catch {
-      if (controller.signal.aborted) return;
-      setReady(false);
-      setConfirmation("");
-      setCountError("No se pudo consultar el recuento. Pulsa Actualizar recuento para reintentar.");
-    }
   }, []);
   useEffect(() => {
     const visible = () => {
