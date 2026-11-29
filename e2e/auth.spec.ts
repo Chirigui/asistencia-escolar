@@ -92,3 +92,37 @@ test("administración descarga el resumen semestral de su grupo", async ({ page 
   expect(sheet.getCell("F5").value).toBe(1);
   expect(sheet.getCell("G5").value).toBe("Tarde");
 });
+
+test("limpieza explica el recuento vacío y confirma una sesión de prueba", async ({ page }) => {
+  let count = 0,
+    posts = 0;
+  await page.route("**/api/maintenance", async (route) => {
+    if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toEqual({
+        action: "clear",
+        confirmation: "BORRAR SESIONES DE PRUEBA",
+      });
+      posts++;
+      count = 0;
+      await route.fulfill({ json: { success: true, message: "Limpieza completada." } });
+      return;
+    }
+    await route.fulfill({ json: { success: true, enabled: true, counts: { sessions: count } } });
+  });
+  await page.goto("/login");
+  await page.getByLabel("Correo Institucional").fill("admin@example.invalid");
+  await page.getByLabel("Contraseña", { exact: true }).fill("ci-fixture-password");
+  await page.getByRole("button", { name: "Iniciar Sesión" }).click();
+  await page.getByRole("button", { name: "Organización", exact: true }).click();
+  await expect(page.getByText(/No hay sesiones marcadas como prueba/)).toBeVisible();
+  const clear = page.getByRole("button", { name: "Borrar sesiones de prueba", exact: true });
+  await expect(clear).toHaveCount(0);
+  count = 1;
+  await page.getByRole("button", { name: "Actualizar recuento" }).click();
+  await expect(clear).toBeDisabled();
+  await page.getByLabel(/Para borrar, escribe/).fill(" borrar sesiones de prueba ");
+  await clear.click();
+  await expect(page.getByText("Limpieza completada.")).toBeVisible();
+  await expect(clear).toHaveCount(0);
+  expect(posts).toBe(1);
+});
